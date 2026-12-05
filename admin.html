@@ -1,0 +1,290 @@
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Street Zone — Admin Dashboard</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0b101b; color: #eef2ff; padding: 14px; }
+    .container { max-width: 780px; margin: 0 auto; }
+    .card { background: #141c2e; border: 1px solid #26334d; border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+    h1 { margin: 0 0 6px; font-size: 22px; color: #60a5fa; }
+    h2 { margin: 0 0 12px; font-size: 18px; color: #f8fafc; }
+    p.sub { margin: 0 0 12px; font-size: 13px; color: #94a3b8; }
+    input, select { width: 100%; padding: 11px 12px; margin-bottom: 10px; border-radius: 10px; border: 1px solid #334155; background: #0f172a; color: #fff; font-size: 15px; }
+    button { padding: 11px 14px; border: none; border-radius: 10px; font-weight: 600; font-size: 14px; cursor: pointer; color: #fff; background: #2563eb; }
+    button.green { background: #16a34a; }
+    button.orange { background: #d97706; }
+    button.red { background: #dc2626; }
+    button.purple { background: #7c3aed; }
+    button.gray { background: #334155; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+    .tabs button { flex: 1; }
+    .item { background: #0f172a; border: 1px solid #26334d; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; text-transform: uppercase; margin-right: 6px; }
+    .b-pending { background: #854d0e; color: #fef08a; }
+    .b-pub { background: #14532d; color: #bbf7d0; }
+    .b-coin { background: #713f12; color: #fde047; }
+    .b-spec { background: #581c87; color: #e9d5ff; }
+    .hidden { display: none; }
+    .status { font-size: 13px; color: #fbbf24; margin-top: 8px; white-space: pre-wrap; }
+    code { background: #020617; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: #38bdf8; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <h1>Street Zone — Admin Dashboard</h1>
+    <p class="sub">Manage Auto-Generated Partner Missions, Dual-Currency Store & Players Live</p>
+  </div>
+
+  <!-- LOGIN CARD -->
+  <div id="loginCard" class="card">
+    <h2>Admin Login</h2>
+    <input id="email" type="email" placeholder="Admin Email (Supabase Auth)" />
+    <input id="password" type="password" placeholder="Password" />
+    <button onclick="adminLogin()" style="width:100%">Sign In to Admin Panel</button>
+    <div id="loginStatus" class="status"></div>
+    <p class="sub" style="margin-top:12px;">
+      First time? Sign up in the game first, then run this once in Supabase SQL Editor to make yourself Admin:<br/>
+      <code>update public.players set role = 'admin' where username = 'YOUR_USERNAME';</code>
+    </p>
+  </div>
+
+  <!-- MAIN DASHBOARD -->
+  <div id="dashApp" class="hidden">
+    <div class="tabs">
+      <button onclick="showTab('missions')">Missions</button>
+      <button onclick="showTab('store')">Store</button>
+      <button onclick="showTab('players')">Players</button>
+      <button class="red" onclick="logout()" style="flex:0.4">Exit</button>
+    </div>
+
+    <!-- TAB 1: MISSIONS (AUTO-GENERATE + APPROVAL) -->
+    <div id="tab-missions" class="card">
+      <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+        <h2 style="margin:0;">Partner Missions Queue</h2>
+        <button class="purple" onclick="autoGenerateMission()">Auto-Generate Mission</button>
+      </div>
+      <p class="sub">Auto-generated missions land in <b>pending_approval</b>. Tap <b>Approve & Publish</b> to push them live to all players.</p>
+      <div id="missionsList">Loading...</div>
+    </div>
+
+    <!-- TAB 2: STORE (DUAL CURRENCY) -->
+    <div id="tab-store" class="card hidden">
+      <h2>Add New Store Item</h2>
+      <input id="stName" placeholder="Item Name (e.g. Durga Puja Panjabi)" />
+      <div class="row">
+        <select id="stType" style="flex:1">
+          <option value="clothing">Clothing / Outfit</option>
+          <option value="vehicle">Vehicle</option>
+          <option value="map">Map Pack</option>
+          <option value="weapon">Equipment</option>
+          <option value="character">Character</option>
+        </select>
+        <select id="stCurr" style="flex:1">
+          <option value="coins">Regular Coins (Free)</option>
+          <option value="special_coins">Special Coins (Paid)</option>
+        </select>
+      </div>
+      <input id="stPrice" type="number" value="150" placeholder="Price" />
+      <input id="stUrl" placeholder="Pack Download URL (GitHub Release .pck or color code)" value="https://github.com/" />
+      <button class="green" onclick="addStoreItem()" style="width:100%">Publish Item to Store</button>
+      <div id="storeStatus" class="status"></div>
+      <h2 style="margin-top:18px;">Current Store Items</h2>
+      <div id="storeList">Loading...</div>
+    </div>
+
+    <!-- TAB 3: PLAYERS -->
+    <div id="tab-players" class="card hidden">
+      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+        <h2 style="margin:0;">Registered Players</h2>
+        <button class="gray" onclick="loadPlayers()">Refresh</button>
+      </div>
+      <div id="playersList">Loading...</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SUPABASE_URL = "https://zypdbvfwdjgckkouwicm.supabase.co";
+const SUPABASE_KEY = "sb_publishable_5urWULkdgd_J6RTpyWFQqg_C0pavvek";
+let token = "";
+let userId = "";
+
+const AUTO_MISSION_TEMPLATES = [
+  { title: "Sunset Date at Surjasto Saikat", desc: "Take your partner on the bike to Surjasto Saikat beach before sunset.", reward: 200 },
+  { title: "Phuchka Treat at Sagar Bazar", desc: "Visit Sagar Bazar together and buy phuchka & jhalmuri.", reward: 150 },
+  { title: "Lotus Photo at Darpan Jheel", desc: "Go to Darpan Jheel and enjoy a quiet lakeside walk with your partner.", reward: 180 },
+  { title: "Surprise Gift from Phone Shop", desc: "Earn coins from deliveries and pick up a surprise gift from Phone Shop.", reward: 250 },
+  { title: "Morning Ride to Megh Chuda Pahar", desc: "Ride up the Megh Chuda Pahar road for a scenic viewpoint date.", reward: 220 },
+  { title: "Study Help at Vidya Para", desc: "Deliver books to Vidya Para school area and meet your partner afterward.", reward: 160 }
+];
+
+async function sbFetch(path, method="GET", body=null) {
+  const headers = {
+    "apikey": SUPABASE_KEY,
+    "Content-Type": "application/json"
+  };
+  if (token) headers["Authorization"] = "Bearer " + token;
+  if (method === "POST" || method === "PATCH") headers["Prefer"] = "return=representation";
+  const res = await fetch(SUPABASE_URL + path, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : null
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = JSON.parse(text); } catch(e) { data = text; }
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function adminLogin() {
+  const email = document.getElementById("email").value.trim();
+  const password = document.getElementById("password").value.trim();
+  const st = document.getElementById("loginStatus");
+  st.textContent = "Signing in...";
+  const res = await sbFetch("/auth/v1/token?grant_type=password", "POST", { email, password });
+  if (!res.ok || !res.data.access_token) {
+    st.textContent = "Login failed: " + (res.data?.error_description || res.status);
+    return;
+  }
+  token = res.data.access_token;
+  userId = res.data.user.id;
+
+  const prof = await sbFetch("/rest/v1/players?id=eq." + userId + "&select=username,role");
+  if (!prof.ok || !prof.data.length || prof.data[0].role !== "admin") {
+    st.textContent = "Logged in, but this account is NOT an admin yet! Run the SQL update below in Supabase SQL Editor.";
+    token = "";
+    return;
+  }
+  document.getElementById("loginCard").classList.add("hidden");
+  document.getElementById("dashApp").classList.remove("hidden");
+  loadMissions();
+  loadStore();
+  loadPlayers();
+}
+
+function logout() {
+  token = "";
+  document.getElementById("dashApp").classList.add("hidden");
+  document.getElementById("loginCard").classList.remove("hidden");
+}
+
+function showTab(name) {
+  ["missions", "store", "players"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
+  });
+}
+
+async function autoGenerateMission() {
+  const pick = AUTO_MISSION_TEMPLATES[Math.floor(Math.random() * AUTO_MISSION_TEMPLATES.length)];
+  const res = await sbFetch("/rest/v1/missions", "POST", {
+    giver: "partner",
+    title: pick.title,
+    description: pick.desc,
+    reward_coins: pick.reward,
+    required_map: "nil_sagar_dwip",
+    is_auto_generated: true,
+    status: "pending_approval"
+  });
+  if (res.ok) loadMissions();
+  else alert("Error generating mission: " + JSON.stringify(res.data));
+}
+
+async function updateMissionStatus(id, newStatus) {
+  const payload = { status: newStatus };
+  if (newStatus === "published") payload.published_at = new Date().toISOString();
+  await sbFetch("/rest/v1/missions?id=eq." + id, "PATCH", payload);
+  loadMissions();
+}
+
+async function loadMissions() {
+  const res = await sbFetch("/rest/v1/missions?order=created_at.desc");
+  const el = document.getElementById("missionsList");
+  if (!res.ok || !res.data.length) { el.innerHTML = "<p class='sub'>No missions yet. Tap Auto-Generate Mission!</p>"; return; }
+  el.innerHTML = res.data.map(m => `
+    <div class="item">
+      <div>
+        <span class="badge ${m.status === 'published' ? 'b-pub' : 'b-pending'}">${m.status}</span>
+        <strong>${m.title}</strong> (${m.reward_coins} Coins)
+      </div>
+      <p class="sub" style="margin:6px 0 10px;">${m.description}</p>
+      <div class="row">
+        ${m.status !== 'published' ? `<button class="green" onclick="updateMissionStatus('${m.id}','published')">Approve & Publish</button>` : ''}
+        ${m.status !== 'archived' ? `<button class="red" onclick="updateMissionStatus('${m.id}','archived')">Archive</button>` : ''}
+      </div>
+    </div>
+  `).join("");
+}
+
+async function addStoreItem() {
+  const name = document.getElementById("stName").value.trim();
+  if (!name) return;
+  const res = await sbFetch("/rest/v1/store_items", "POST", {
+    name,
+    item_type: document.getElementById("stType").value,
+    currency_type: document.getElementById("stCurr").value,
+    price: parseInt(document.getElementById("stPrice").value || "0", 10),
+    download_url: document.getElementById("stUrl").value.trim() || "https://github.com/",
+    checksum: "sha256-pending",
+    is_active: true
+  });
+  document.getElementById("storeStatus").textContent = res.ok ? "Item added!" : "Error: " + JSON.stringify(res.data);
+  if (res.ok) { document.getElementById("stName").value = ""; loadStore(); }
+}
+
+async function toggleStoreCurrency(id, current) {
+  const next = current === "coins" ? "special_coins" : "coins";
+  await sbFetch("/rest/v1/store_items?id=eq." + id, "PATCH", { currency_type: next });
+  loadStore();
+}
+
+async function toggleStoreActive(id, current) {
+  await sbFetch("/rest/v1/store_items?id=eq." + id, "PATCH", { is_active: !current });
+  loadStore();
+}
+
+async function loadStore() {
+  const res = await sbFetch("/rest/v1/store_items?order=created_at.desc");
+  const el = document.getElementById("storeList");
+  if (!res.ok || !res.data.length) { el.innerHTML = "<p class='sub'>No store items yet.</p>"; return; }
+  el.innerHTML = res.data.map(it => `
+    <div class="item">
+      <div>
+        <span class="badge ${it.currency_type === 'special_coins' ? 'b-spec' : 'b-coin'}">${it.currency_type}</span>
+        <strong>${it.name}</strong> — ${it.price} (${it.is_active ? 'Active' : 'Hidden'})
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <button class="orange" onclick="toggleStoreCurrency('${it.id}','${it.currency_type}')">Switch Currency</button>
+        <button class="gray" onclick="toggleStoreActive('${it.id}',${it.is_active})">${it.is_active ? 'Hide' : 'Show'}</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function giftCoins(id, curCoins) {
+  await sbFetch("/rest/v1/players?id=eq." + id, "PATCH", { coins: curCoins + 500 });
+  loadPlayers();
+}
+
+async function loadPlayers() {
+  const res = await sbFetch("/rest/v1/players?order=created_at.desc");
+  const el = document.getElementById("playersList");
+  if (!res.ok || !res.data.length) { el.innerHTML = "<p class='sub'>No players registered yet.</p>"; return; }
+  el.innerHTML = res.data.map(p => `
+    <div class="item">
+      <div class="row" style="justify-content:space-between;">
+        <div><strong>${p.username}</strong> (${p.role}) — Coins: ${p.coins} | Special: ${p.special_coins}</div>
+        <button class="green" onclick="giftCoins('${p.id}', ${p.coins})">+500 Gift</button>
+      </div>
+    </div>
+  `).join("");
+}
+</script>
+</body>
+</html>
+```
