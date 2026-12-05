@@ -155,12 +155,14 @@ async function adminLogin() {
   token = res.data.access_token;
   userId = res.data.user.id;
 
-  const prof = await sbFetch("/rest/v1/players?id=eq." + userId + "&select=username,role");
-  if (!prof.ok || !prof.data.length || prof.data[0].role !== "admin") {
-    st.textContent = "Logged in, but this account is NOT an admin yet! Run the SQL update below in Supabase SQL Editor.";
+  const prof = await sbFetch("/rest/v1/players?id=eq." + userId + "&select=id,username,role");
+  if (!prof.ok || !Array.isArray(prof.data) || !prof.data.length || prof.data[0].role !== "admin") {
+    st.textContent = "Debug -> HTTP " + prof.status + " | userId=" + userId + " | data=" + JSON.stringify(prof.data);
     token = "";
     return;
   }
+  localStorage.setItem("sz_admin_token", token);
+  localStorage.setItem("sz_admin_uid", userId);
   document.getElementById("loginCard").classList.add("hidden");
   document.getElementById("dashApp").classList.remove("hidden");
   loadMissions();
@@ -170,6 +172,8 @@ async function adminLogin() {
 
 function logout() {
   token = "";
+  localStorage.removeItem("sz_admin_token");
+  localStorage.removeItem("sz_admin_uid");
   document.getElementById("dashApp").classList.add("hidden");
   document.getElementById("loginCard").classList.remove("hidden");
 }
