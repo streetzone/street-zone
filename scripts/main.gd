@@ -1,24 +1,26 @@
 extends Node3D
 
-# Street Zone v0.5 - Real 3D Models (.glb), Custom Drag/Opacity/Size HUD Editor, Supabase Auth, Parcel Delivery Job & Day/Night
+# Street Zone v0.6 - Colored 3D Vehicles, Stylized Humanoid, In-Game Phone (Partner Happiness, Store, 2-4P Multiplayer)
 
 const SUPABASE_URL := "https://zypdbvfwdjgckkouwicm.supabase.co"
 const SUPABASE_ANON_KEY := "sb_publishable_5urWULkdgd_J6RTpyWFQqg_C0pavvek"
+const MP_PORT := 7777
 
 enum Stance { STAND, CROUCH, PRONE }
 
-# Player & 3D Rig
+# Player & Humanoid Rig
 var player: CharacterBody3D
 var player_col: CollisionShape3D
 var char_rig: Node3D
 var body_root: Node3D
-var use_glb_character := false
-var glb_anim_player: AnimationPlayer
-var current_glb_anim := ""
+var torso_mesh: MeshInstance3D
+var left_sleeve_mesh: MeshInstance3D
+var right_sleeve_mesh: MeshInstance3D
 var left_arm: Node3D
 var right_arm: Node3D
 var left_leg: Node3D
 var right_leg: Node3D
+var current_shirt_color := Color(0.16, 0.46, 0.86)
 
 var camera_pivot: Node3D
 var camera: Camera3D
@@ -42,16 +44,23 @@ var coyote_timer := 0.0
 var jump_buffer_timer := 0.0
 var char_facing_yaw := 0.0
 
-# Player Account & Economy
+# Account & Dual Currency
 var is_logged_in := false
 var is_guest := true
 var auth_access_token := ""
 var auth_user_id := ""
 var player_username := "Guest"
-var player_coins := 0
-var deliveries_done := 0
+var player_coins := 200
+var special_coins := 0
+var partner_happiness := 55
+var owned_items: Array[String] = ["outfit_blue"]
 var http_req: HTTPRequest
 var pending_http_action := ""
+
+# Multiplayer (2-4 Players via ENet)
+var mp_active := false
+var mp_sync_timer := 0.0
+var remote_players: Dictionary = {} # peer_id -> {root, label, target_pos, target_yaw}
 
 # Parcel Delivery Job
 var job_active := false
@@ -70,14 +79,15 @@ var delivery_spots: Array[Dictionary] = [
 
 # Settings & Custom HUD Editor
 var settings_open := false
+var phone_open := false
 var hud_edit_mode := false
 var sound_enabled := true
-var graphics_level := 1 # 0=LOW, 1=MED, 2=HIGH
-var time_of_day := 0 # 0=DAY, 1=SUNSET, 2=NIGHT
+var graphics_level := 1
+var time_of_day := 0
 var cam_sens_level := 1
 var look_sensitivity := 0.0052
 
-var hud_custom_items: Dictionary = {} # key -> {panel, scale, alpha, hidden, def_pos}
+var hud_custom_items: Dictionary = {}
 var selected_hud_key := ""
 var hud_drag_touch_id := -1
 var hud_drag_offset := Vector2.ZERO
@@ -106,8 +116,8 @@ var dialogue_char_count := 0.0
 var dialogue_type_tick := 0.0
 var dialogue_story: Array[Dictionary] = [
 	{"speaker": "Partner", "text": "Hey! Ajke Nil Sagar Dwip-er weather ta darun lagche, tai na?"},
-	{"speaker": "Partner", "text": "Sagar Bazar-e Parcel Delivery kaaj start hoyeche! JOB button chepe coins kamao!"},
-	{"speaker": "Partner", "text": "Coins jomale amra bike niye Darpan Jheel-er pashe date-e jabo!"}
+	{"speaker": "Partner", "text": "Phone khule dekho! Amar chat, Store ar Multiplayer sob okhanei ache!"},
+	{"speaker": "Partner", "text": "Delivery job kore coins kamao, notun outfit kino ar amake gift dio!"}
 ]
 
 # Multi-touch state
@@ -140,6 +150,7 @@ var btn_drive_label: Label
 var btn_talk: Panel
 var btn_job: Panel
 var btn_job_label: Label
+var btn_phone: Panel
 var btn_settings: Panel
 
 # Login UI
@@ -148,6 +159,20 @@ var email_input: LineEdit
 var pass_input: LineEdit
 var user_input: LineEdit
 var login_status_lbl: Label
+
+# In-Game Phone UI
+var phone_overlay: ColorRect
+var phone_tab_partner: Control
+var phone_tab_store: Control
+var phone_tab_mp: Control
+var phone_happy_bar: ProgressBar
+var phone_happy_lbl: Label
+var phone_chat_log: Label
+var phone_store_bal_lbl: Label
+var phone_mp_status_lbl: Label
+var phone_mp_ip_input: LineEdit
+var phone_mp_chat_input: LineEdit
+var phone_mp_chat_log: Label
 
 # Cinematic Dialogue UI
 var cinema_top_bar: ColorRect
@@ -189,6 +214,7 @@ const JOY_RADIUS := 72.0
 func _ready() -> void:
 	_setup_audio()
 	_setup_http()
+	_setup_multiplayer_signals()
 	_build_environment()
 	_build_nil_sagar_dwip()
 	_build_vehicles()
@@ -196,6 +222,7 @@ func _ready() -> void:
 	_build_player()
 	_build_job_markers()
 	_build_mobile_hud()
+	_build_phone_ui()
 	_build_login_screen()
 	_apply_graphics_setting()
 	_apply_time_of_day()
@@ -233,8 +260,7 @@ func _play_tone(freq_start: float, freq_end: float, duration: float, vol: float 
 		var env: float = (1.0 - t) * vol
 		phase += TAU * freq / rate
 		var s: float = sin(phase) * (1.0 - noise_mix) + randf_range(-1.0, 1.0) * noise_mix
-		var sample := s * env
-		buf[i] = Vector2(sample, sample)
+		buf[i] = Vector2(s * env, s * env)
 	sfx_playback.push_buffer(buf)
 
 
@@ -263,7 +289,7 @@ func _sfx_coin() -> void:
 
 
 # ==========================================
-# Supabase REST Client (Auth & Cloud Save)
+# Supabase Auth & Cloud Save
 # ==========================================
 func _setup_http() -> void:
 	http_req = HTTPRequest.new()
@@ -271,20 +297,12 @@ func _setup_http() -> void:
 	http_req.request_completed.connect(_on_http_completed)
 
 
-func _supabase_configured() -> bool:
-	return SUPABASE_URL.begins_with("https://") and SUPABASE_ANON_KEY.length() > 20
-
-
 func _supabase_auth(is_signup: bool) -> void:
-	if not _supabase_configured():
-		login_status_lbl.text = "Supabase URL/Key not set — tap Play as Guest!"
-		return
 	var email := email_input.text.strip_edges()
 	var pwd := pass_input.text.strip_edges()
 	if email.is_empty() or pwd.length() < 6:
 		login_status_lbl.text = "Enter valid email & password (min 6 chars)."
 		return
-
 	login_status_lbl.text = "Connecting to Supabase..."
 	var endpoint := "/auth/v1/signup" if is_signup else "/auth/v1/token?grant_type=password"
 	var headers := PackedStringArray(["apikey: " + SUPABASE_ANON_KEY, "Content-Type: application/json"])
@@ -294,7 +312,7 @@ func _supabase_auth(is_signup: bool) -> void:
 
 
 func _supabase_sync_coins() -> void:
-	if is_guest or not _supabase_configured() or auth_access_token.is_empty():
+	if is_guest or auth_access_token.is_empty():
 		return
 	var headers := PackedStringArray([
 		"apikey: " + SUPABASE_ANON_KEY,
@@ -306,15 +324,15 @@ func _supabase_sync_coins() -> void:
 		"id": auth_user_id,
 		"username": player_username,
 		"display_name": player_username,
-		"coins": player_coins
+		"coins": player_coins,
+		"special_coins": special_coins
 	})
 	pending_http_action = "sync"
 	http_req.request(SUPABASE_URL + "/rest/v1/players", headers, HTTPClient.METHOD_POST, body)
 
 
 func _on_http_completed(_res: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	var txt := body.get_string_from_utf8()
-	var parsed = JSON.parse_string(txt)
+	var parsed = JSON.parse_string(body.get_string_from_utf8())
 	if pending_http_action == "login" or pending_http_action == "signup":
 		if code >= 200 and code < 300 and typeof(parsed) == TYPE_DICTIONARY:
 			auth_access_token = str(parsed.get("access_token", ""))
@@ -322,29 +340,145 @@ func _on_http_completed(_res: int, code: int, _headers: PackedStringArray, body:
 			if typeof(user_obj) == TYPE_DICTIONARY:
 				auth_user_id = str(user_obj.get("id", ""))
 			if auth_access_token.is_empty():
-				login_status_lbl.text = "Check your email to confirm signup, or tap Guest."
+				login_status_lbl.text = "Account created! Now tap LOGIN."
 				return
 			is_guest = false
 			is_logged_in = true
 			var u := user_input.text.strip_edges()
 			player_username = u if not u.is_empty() else email_input.text.split("@")[0]
 			login_overlay.visible = false
-			_show_toast("Logged in as " + player_username + "!")
+			_show_toast("Welcome " + player_username + "!")
 			_supabase_sync_coins()
 		else:
-			login_status_lbl.text = "Auth failed (" + str(code) + "). Try Guest or check credentials."
+			login_status_lbl.text = "Auth failed (" + str(code) + "). Check email/password or play Guest."
 	elif pending_http_action == "sync":
 		if code >= 200 and code < 300:
 			_show_toast("Cloud Saved (" + str(player_coins) + " Coins)")
 
 
 # ==========================================
-# Helpers & 3D Model Loader (.glb)
+# Multiplayer (ENet 2-4 Friends)
 # ==========================================
-func _make_mat(color: Color, roughness: float = 0.85) -> StandardMaterial3D:
+func _setup_multiplayer_signals() -> void:
+	multiplayer.peer_connected.connect(_on_peer_connected)
+	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	multiplayer.connected_to_server.connect(_on_connected_ok)
+	multiplayer.connection_failed.connect(_on_connection_failed)
+
+
+func _get_local_ip() -> String:
+	for addr in IP.get_local_addresses():
+		if addr.begins_with("192.168.") or addr.begins_with("10.") or addr.begins_with("172."):
+			return addr
+	return "127.0.0.1"
+
+
+func _mp_host_match() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_server(MP_PORT, 4)
+	if err == OK:
+		multiplayer.multiplayer_peer = peer
+		mp_active = true
+		var ip := _get_local_ip()
+		phone_mp_status_lbl.text = "HOSTING ON IP: %s (Port %d)\nFriends on same Wi-Fi/Hotspot can join!" % [ip, MP_PORT]
+		_show_toast("Room Hosted: " + ip)
+	else:
+		phone_mp_status_lbl.text = "Could not host room (err " + str(err) + ")"
+
+
+func _mp_join_match() -> void:
+	var ip := phone_mp_ip_input.text.strip_edges()
+	if ip.is_empty():
+		phone_mp_status_lbl.text = "Enter Host's IP address first!"
+		return
+	var peer := ENetMultiplayerPeer.new()
+	var err := peer.create_client(ip, MP_PORT)
+	if err == OK:
+		multiplayer.multiplayer_peer = peer
+		phone_mp_status_lbl.text = "Connecting to " + ip + "..."
+	else:
+		phone_mp_status_lbl.text = "Failed to connect (" + str(err) + ")"
+
+
+func _on_peer_connected(id: int) -> void:
+	_show_toast("Friend joined! (ID: " + str(id) + ")")
+
+
+func _on_peer_disconnected(id: int) -> void:
+	if remote_players.has(id):
+		var rp: Dictionary = remote_players[id]
+		if is_instance_valid(rp["root"]):
+			rp["root"].queue_free()
+		remote_players.erase(id)
+	_show_toast("Friend left match.")
+
+
+func _on_connected_ok() -> void:
+	mp_active = true
+	phone_mp_status_lbl.text = "CONNECTED! You are live in multiplayer!"
+	_show_toast("Joined Multiplayer Room!")
+
+
+func _on_connection_failed() -> void:
+	mp_active = false
+	phone_mp_status_lbl.text = "Connection failed. Check IP & Wi-Fi."
+
+
+@rpc("any_peer", "unreliable")
+func _rpc_sync_player(pos: Vector3, yaw: float, uname: String, shirt_col: Color) -> void:
+	var sid := multiplayer.get_remote_sender_id()
+	if not remote_players.has(sid):
+		var root := _create_remote_humanoid(uname, shirt_col)
+		root.position = pos
+		add_child(root)
+		remote_players[sid] = {"root": root, "target_pos": pos, "target_yaw": yaw}
+	else:
+		remote_players[sid]["target_pos"] = pos
+		remote_players[sid]["target_yaw"] = yaw
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_group_chat(sender_name: String, msg: String) -> void:
+	var line := sender_name + ": " + msg
+	phone_mp_chat_log.text = (phone_mp_chat_log.text + "\n" + line).strip_edges()
+	if not phone_open:
+		_show_toast(line)
+
+
+func _create_remote_humanoid(uname: String, shirt_col: Color) -> Node3D:
+	var n := Node3D.new()
+	n.add_child(_make_capsule_mesh(0.22, 0.62, Vector3(0, 1.12, 0), shirt_col))
+	n.add_child(_make_capsule_mesh(0.20, 0.30, Vector3(0, 0.76, 0), Color(0.16, 0.20, 0.30)))
+	n.add_child(_make_capsule_mesh(0.08, 0.56, Vector3(-0.12, 0.38, 0), Color(0.16, 0.20, 0.30)))
+	n.add_child(_make_capsule_mesh(0.08, 0.56, Vector3(0.12, 0.38, 0), Color(0.16, 0.20, 0.30)))
+	var head := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.185
+	sph.height = 0.37
+	head.mesh = sph
+	head.position = Vector3(0, 1.60, 0)
+	head.material_override = _make_mat(Color(0.82, 0.62, 0.46))
+	n.add_child(head)
+
+	var tag := Label3D.new()
+	tag.text = uname
+	tag.position = Vector3(0, 2.15, 0)
+	tag.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	tag.font_size = 42
+	tag.modulate = Color(0.45, 0.95, 1.0)
+	tag.outline_size = 8
+	n.add_child(tag)
+	return n
+
+
+# ==========================================
+# Helpers & Colored 3D Model Loader (.glb)
+# ==========================================
+func _make_mat(color: Color, roughness: float = 0.85, metallic: float = 0.0) -> StandardMaterial3D:
 	var mat := StandardMaterial3D.new()
 	mat.albedo_color = color
 	mat.roughness = roughness
+	mat.metallic = metallic
 	return mat
 
 
@@ -369,6 +503,25 @@ func _make_capsule_mesh(radius: float, height: float, pos: Vector3, color: Color
 	return m
 
 
+func _paint_glb_vehicle(node: Node, body_color: Color) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var nm := mi.name.to_lower()
+		if nm.contains("wheel") or nm.contains("tire"):
+			mi.material_override = _make_mat(Color(0.10, 0.10, 0.12), 0.85, 0.1)
+		elif nm.contains("glass") or nm.contains("window") or nm.contains("windshield"):
+			mi.material_override = _make_mat(Color(0.12, 0.24, 0.36), 0.12, 0.5)
+		elif nm.contains("light") or nm.contains("lamp"):
+			var lm := _make_mat(Color(1.0, 0.95, 0.70), 0.1)
+			lm.emission_enabled = true
+			lm.emission = Color(1.0, 0.92, 0.60)
+			mi.material_override = lm
+		else:
+			mi.material_override = _make_mat(body_color, 0.28, 0.35)
+	for child in node.get_children():
+		_paint_glb_vehicle(child, body_color)
+
+
 func _try_load_glb(res_path: String, scale_vec: Vector3, rot_y: float = PI) -> Node3D:
 	if not ResourceLoader.exists(res_path):
 		return null
@@ -382,28 +535,8 @@ func _try_load_glb(res_path: String, scale_vec: Vector3, rot_y: float = PI) -> N
 	return inst
 
 
-func _find_anim_player(node: Node) -> AnimationPlayer:
-	if node is AnimationPlayer:
-		return node as AnimationPlayer
-	for c in node.get_children():
-		var found := _find_anim_player(c)
-		if found:
-			return found
-	return null
-
-
-func _play_glb_anim(keyword: String) -> void:
-	if glb_anim_player == null or current_glb_anim == keyword:
-		return
-	for anim_name in glb_anim_player.get_animation_list():
-		if anim_name.to_lower().contains(keyword):
-			glb_anim_player.play(anim_name)
-			current_glb_anim = keyword
-			return
-
-
 # ==========================================
-# World, Landmarks & Safe Island Borders
+# World & Landmarks
 # ==========================================
 func _build_environment() -> void:
 	world_env_res = Environment.new()
@@ -426,7 +559,7 @@ func _apply_time_of_day() -> void:
 	if time_of_day == 0:
 		world_env_res.background_color = Color(0.42, 0.69, 0.94)
 		world_env_res.ambient_light_color = Color(0.75, 0.82, 0.92)
-		world_env_res.ambient_light_energy = 0.36
+		world_env_res.ambient_light_energy = 0.38
 		sun_light.light_color = Color(1.0, 0.96, 0.88)
 		sun_light.light_energy = 0.85
 		sun_light.rotation_degrees = Vector3(-46, 35, 0)
@@ -440,9 +573,9 @@ func _apply_time_of_day() -> void:
 	else:
 		world_env_res.background_color = Color(0.05, 0.08, 0.18)
 		world_env_res.ambient_light_color = Color(0.18, 0.24, 0.40)
-		world_env_res.ambient_light_energy = 0.26
+		world_env_res.ambient_light_energy = 0.28
 		sun_light.light_color = Color(0.55, 0.68, 0.95)
-		sun_light.light_energy = 0.30
+		sun_light.light_energy = 0.32
 		sun_light.rotation_degrees = Vector3(-60, -25, 0)
 
 
@@ -536,7 +669,6 @@ func _add_street_lamp(pos: Vector3) -> void:
 
 
 func _build_nil_sagar_dwip() -> void:
-	# Sea
 	var sea := MeshInstance3D.new()
 	var sea_mesh := PlaneMesh.new()
 	sea_mesh.size = Vector2(900, 900)
@@ -545,17 +677,14 @@ func _build_nil_sagar_dwip() -> void:
 	sea.material_override = _make_mat(Color(0.07, 0.40, 0.70), 0.2)
 	add_child(sea)
 
-	# Island ground & beach
 	_add_box_static(Vector3(0, -0.75, 0), Vector3(210, 0.5, 210), Color(0.86, 0.77, 0.52))
 	_add_box_static(Vector3(0, -0.5, 0), Vector3(185, 1.0, 185), Color(0.22, 0.52, 0.24))
 
-	# Invisible Coastal Barriers
 	_add_invisible_wall(Vector3(0, 12, -ISLAND_LIMIT), Vector3(200, 30, 2))
 	_add_invisible_wall(Vector3(0, 12, ISLAND_LIMIT), Vector3(200, 30, 2))
 	_add_invisible_wall(Vector3(-ISLAND_LIMIT, 12, 0), Vector3(2, 30, 200))
 	_add_invisible_wall(Vector3(ISLAND_LIMIT, 12, 0), Vector3(2, 30, 200))
 
-	# Flush Roads
 	var road_ns := MeshInstance3D.new()
 	var r_ns_mesh := PlaneMesh.new()
 	r_ns_mesh.size = Vector2(11.5, 130.0)
@@ -581,7 +710,6 @@ func _build_nil_sagar_dwip() -> void:
 		_add_street_lamp(Vector3(6.6, 0, z_pos))
 		_add_street_lamp(Vector3(-6.6, 0, z_pos))
 
-	# Landmarks
 	_add_house(Vector3(-16, 2.5, -16), Vector3(10, 5, 10), Color(0.84, 0.74, 0.58), Color(0.55, 0.24, 0.18), "DAS HOME")
 	_add_house(Vector3(17, 4.5, -17), Vector3(12, 9, 12), Color(0.88, 0.68, 0.72), Color(0.45, 0.22, 0.32), "PAL VILLA")
 	_add_house(Vector3(-17, 2.0, 16), Vector3(12, 4, 8), Color(0.80, 0.28, 0.22), Color(0.92, 0.78, 0.18), "PETROL PUMP")
@@ -589,7 +717,6 @@ func _build_nil_sagar_dwip() -> void:
 	_add_house(Vector3(-34, 2.5, -16), Vector3(12, 5, 10), Color(0.76, 0.58, 0.36), Color(0.45, 0.32, 0.18), "SAGAR BAZAR")
 	_add_house(Vector3(36, 3.0, 18), Vector3(14, 6, 10), Color(0.86, 0.80, 0.62), Color(0.24, 0.40, 0.58), "VIDYA PARA")
 
-	# Darpan Jheel (Lake)
 	var lake := MeshInstance3D.new()
 	var l_mesh := CylinderMesh.new()
 	l_mesh.top_radius = 16.0
@@ -601,7 +728,6 @@ func _build_nil_sagar_dwip() -> void:
 	add_child(lake)
 	_add_signboard(Vector3(-42, 3.5, 38), "DARPAN JHEEL")
 
-	# Megh Chuda Pahar (Solid Mountain inside island border)
 	for layer in [
 		{"pos": Vector3(0, 7, -64), "r_bot": 24.0, "r_top": 10.0, "h": 14.0, "col": Color(0.26, 0.42, 0.24)},
 		{"pos": Vector3(0, 17, -64), "r_bot": 11.0, "r_top": 2.5, "h": 8.0, "col": Color(0.34, 0.46, 0.30)},
@@ -631,7 +757,7 @@ func _build_nil_sagar_dwip() -> void:
 
 
 func _build_vehicles() -> void:
-	# 1. Motorbike
+	# 1. Glossy Red 3D Bike (.glb painted cleanly!)
 	var bike := CharacterBody3D.new()
 	bike.position = Vector3(3.4, 0.1, 0)
 	bike.floor_max_angle = deg_to_rad(42)
@@ -645,17 +771,16 @@ func _build_vehicles() -> void:
 
 	var bike_glb := _try_load_glb("res://assets/models/bike.glb", Vector3(1.1, 1.1, 1.1), PI)
 	if bike_glb:
+		_paint_glb_vehicle(bike_glb, Color(0.86, 0.12, 0.14))
 		bike.add_child(bike_glb)
 	else:
 		bike.add_child(_make_box_mesh(Vector3(0.42, 0.42, 1.65), Vector3(0, 0.62, 0), Color(0.86, 0.14, 0.14), 0.3))
-		bike.add_child(_make_box_mesh(Vector3(0.36, 0.18, 0.85), Vector3(0, 0.90, 0.25), Color(0.14, 0.14, 0.16)))
-		bike.add_child(_make_box_mesh(Vector3(0.88, 0.1, 0.12), Vector3(0, 1.06, -0.65), Color(0.80, 0.80, 0.85), 0.2))
 		bike.add_child(_make_box_mesh(Vector3(0.22, 0.58, 0.58), Vector3(0, 0.30, -0.74), Color(0.10, 0.10, 0.12)))
 		bike.add_child(_make_box_mesh(Vector3(0.24, 0.58, 0.58), Vector3(0, 0.30, 0.74), Color(0.10, 0.10, 0.12)))
 	add_child(bike)
-	vehicles.append({"node": bike, "name": "Bike", "max_speed": 22.0, "turn_speed": 2.5, "seat_offset": Vector3(0, 0.48, 0.15), "hide_driver": false, "spawn": Vector3(3.4, 0.2, 0)})
+	vehicles.append({"node": bike, "glb": bike_glb, "name": "Bike", "max_speed": 22.0, "turn_speed": 2.5, "seat_offset": Vector3(0, 0.48, 0.15), "hide_driver": false, "spawn": Vector3(3.4, 0.2, 0)})
 
-	# 2. Car
+	# 2. Glossy Yellow/Gold 3D Car (.glb painted cleanly!)
 	var car := CharacterBody3D.new()
 	car.position = Vector3(-3.6, 0.1, -6)
 	car.floor_max_angle = deg_to_rad(42)
@@ -668,47 +793,60 @@ func _build_vehicles() -> void:
 
 	var car_glb := _try_load_glb("res://assets/models/car.glb", Vector3(1.15, 1.15, 1.15), PI)
 	if car_glb:
+		_paint_glb_vehicle(car_glb, Color(0.95, 0.72, 0.10))
 		car.add_child(car_glb)
 	else:
 		car.add_child(_make_box_mesh(Vector3(1.95, 0.66, 3.9), Vector3(0, 0.64, 0), Color(0.94, 0.74, 0.12), 0.32))
 		car.add_child(_make_box_mesh(Vector3(1.72, 0.66, 2.0), Vector3(0, 1.28, 0.15), Color(0.14, 0.18, 0.24), 0.15))
-		car.add_child(_make_box_mesh(Vector3(1.76, 0.12, 1.85), Vector3(0, 1.64, 0.15), Color(0.94, 0.74, 0.12), 0.32))
-		for wx in [-0.96, 0.96]:
-			for wz in [-1.25, 1.25]:
-				car.add_child(_make_box_mesh(Vector3(0.28, 0.62, 0.62), Vector3(wx, 0.31, wz), Color(0.10, 0.10, 0.12)))
 	add_child(car)
-	vehicles.append({"node": car, "name": "Car", "max_speed": 26.0, "turn_speed": 2.0, "seat_offset": Vector3(0, 0.45, 0.1), "hide_driver": true, "spawn": Vector3(-3.6, 0.2, -6)})
+	vehicles.append({"node": car, "glb": car_glb, "name": "Car", "max_speed": 26.0, "turn_speed": 2.0, "seat_offset": Vector3(0, 0.45, 0.1), "hide_driver": true, "spawn": Vector3(-3.6, 0.2, -6)})
 
 
 func _build_partner_npc() -> void:
 	partner_node = Node3D.new()
 	partner_node.position = Vector3(13.0, 0.0, -9.5)
 
-	var p_glb := _try_load_glb("res://assets/models/character.glb", Vector3(1.05, 1.05, 1.05), PI)
-	if p_glb:
-		partner_node.add_child(p_glb)
-		var ap := _find_anim_player(p_glb)
-		if ap:
-			for a in ap.get_animation_list():
-				if a.to_lower().contains("idle"):
-					ap.play(a)
-					break
-	else:
-		var skin := Color(0.86, 0.68, 0.54)
-		partner_node.add_child(_make_capsule_mesh(0.19, 0.62, Vector3(0, 1.12, 0), Color(0.85, 0.22, 0.44)))
-		partner_node.add_child(_make_capsule_mesh(0.24, 0.56, Vector3(0, 0.58, 0), Color(0.74, 0.16, 0.36)))
-		var head := MeshInstance3D.new()
-		var sph := SphereMesh.new()
-		sph.radius = 0.18
-		sph.height = 0.36
-		head.mesh = sph
-		head.position = Vector3(0, 1.58, 0)
-		head.material_override = _make_mat(skin)
-		partner_node.add_child(head)
+	var skin := Color(0.86, 0.68, 0.54)
+	var dress := Color(0.86, 0.22, 0.45)
+	var hair := Color(0.08, 0.06, 0.06)
+
+	partner_node.add_child(_make_capsule_mesh(0.18, 0.60, Vector3(0, 1.12, 0), dress))
+	var skirt := MeshInstance3D.new()
+	var s_cone := CylinderMesh.new()
+	s_cone.top_radius = 0.19
+	s_cone.bottom_radius = 0.31
+	s_cone.height = 0.56
+	skirt.mesh = s_cone
+	skirt.position = Vector3(0, 0.58, 0)
+	skirt.material_override = _make_mat(Color(0.74, 0.16, 0.36))
+	partner_node.add_child(skirt)
+	partner_node.add_child(_make_capsule_mesh(0.06, 0.50, Vector3(-0.25, 1.12, 0), skin))
+	partner_node.add_child(_make_capsule_mesh(0.06, 0.50, Vector3(0.25, 1.12, 0), skin))
+	partner_node.add_child(_make_capsule_mesh(0.068, 0.36, Vector3(-0.10, 0.18, 0), skin))
+	partner_node.add_child(_make_capsule_mesh(0.068, 0.36, Vector3(0.10, 0.18, 0), skin))
+
+	var head := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.175
+	sph.height = 0.35
+	head.mesh = sph
+	head.position = Vector3(0, 1.58, 0)
+	head.material_override = _make_mat(skin)
+	partner_node.add_child(head)
+
+	var h_cap := MeshInstance3D.new()
+	var hs := SphereMesh.new()
+	hs.radius = 0.19
+	hs.height = 0.35
+	h_cap.mesh = hs
+	h_cap.position = Vector3(0, 1.62, 0.04)
+	h_cap.material_override = _make_mat(hair)
+	partner_node.add_child(h_cap)
+	partner_node.add_child(_make_capsule_mesh(0.13, 0.44, Vector3(0, 1.38, 0.14), hair))
 
 	var tag := Label3D.new()
 	tag.text = "Partner"
-	tag.position = Vector3(0, 2.2, 0)
+	tag.position = Vector3(0, 2.18, 0)
 	tag.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	tag.font_size = 40
 	tag.modulate = Color(1.0, 0.72, 0.84)
@@ -736,65 +874,81 @@ func _build_player() -> void:
 	body_root = Node3D.new()
 	char_rig.add_child(body_root)
 
-	var glb_char := _try_load_glb("res://assets/models/character.glb", Vector3(1.1, 1.1, 1.1), PI)
-	if glb_char:
-		use_glb_character = true
-		body_root.add_child(glb_char)
-		glb_anim_player = _find_anim_player(glb_char)
-	else:
-		var skin := Color(0.82, 0.62, 0.46)
-		var jacket := Color(0.16, 0.46, 0.86)
-		var pants := Color(0.16, 0.20, 0.30)
-		body_root.add_child(_make_capsule_mesh(0.22, 0.62, Vector3(0, 1.12, 0), jacket))
-		body_root.add_child(_make_capsule_mesh(0.20, 0.30, Vector3(0, 0.76, 0), pants))
-		var head_m := MeshInstance3D.new()
-		var sph := SphereMesh.new()
-		sph.radius = 0.185
-		sph.height = 0.37
-		head_m.mesh = sph
-		head_m.position = Vector3(0, 1.60, 0)
-		head_m.material_override = _make_mat(skin)
-		body_root.add_child(head_m)
+	var skin := Color(0.82, 0.62, 0.46)
+	var pants := Color(0.16, 0.20, 0.30)
+	var shoes := Color(0.12, 0.12, 0.14)
+	var hair := Color(0.10, 0.08, 0.08)
 
-		left_arm = Node3D.new()
-		left_arm.position = Vector3(-0.28, 1.35, 0)
-		left_arm.add_child(_make_capsule_mesh(0.075, 0.55, Vector3(0, -0.26, 0), jacket))
-		body_root.add_child(left_arm)
+	# Stylized Humanoid (Customizable Outfit Colors from Store!)
+	torso_mesh = _make_capsule_mesh(0.21, 0.62, Vector3(0, 1.12, 0), current_shirt_color)
+	body_root.add_child(torso_mesh)
+	body_root.add_child(_make_box_mesh(Vector3(0.14, 0.40, 0.27), Vector3(0, 1.12, -0.08), Color(0.94, 0.95, 0.98)))
+	body_root.add_child(_make_capsule_mesh(0.075, 0.20, Vector3(0, 1.44, 0), skin))
+	body_root.add_child(_make_capsule_mesh(0.19, 0.30, Vector3(0, 0.76, 0), pants))
 
-		right_arm = Node3D.new()
-		right_arm.position = Vector3(0.28, 1.35, 0)
-		right_arm.add_child(_make_capsule_mesh(0.075, 0.55, Vector3(0, -0.26, 0), jacket))
-		body_root.add_child(right_arm)
+	var head_m := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.18
+	sph.height = 0.36
+	head_m.mesh = sph
+	head_m.position = Vector3(0, 1.60, 0)
+	head_m.material_override = _make_mat(skin)
+	body_root.add_child(head_m)
 
-		left_leg = Node3D.new()
-		left_leg.position = Vector3(-0.12, 0.68, 0)
-		left_leg.add_child(_make_capsule_mesh(0.088, 0.58, Vector3(0, -0.28, 0), pants))
-		body_root.add_child(left_leg)
+	var hair_m := MeshInstance3D.new()
+	var h_sph := SphereMesh.new()
+	h_sph.radius = 0.19
+	h_sph.height = 0.29
+	hair_m.mesh = h_sph
+	hair_m.position = Vector3(0, 1.67, 0.03)
+	hair_m.material_override = _make_mat(hair)
+	body_root.add_child(hair_m)
+	body_root.add_child(_make_box_mesh(Vector3(0.24, 0.055, 0.05), Vector3(0, 1.62, -0.165), Color(0.08, 0.08, 0.10), 0.15))
 
-		right_leg = Node3D.new()
-		right_leg.position = Vector3(0.12, 0.68, 0)
-		right_leg.add_child(_make_capsule_mesh(0.088, 0.58, Vector3(0, -0.28, 0), pants))
-		body_root.add_child(right_leg)
+	left_arm = Node3D.new()
+	left_arm.position = Vector3(-0.27, 1.35, 0)
+	left_sleeve_mesh = _make_capsule_mesh(0.072, 0.32, Vector3(0, -0.14, 0), current_shirt_color)
+	left_arm.add_child(left_sleeve_mesh)
+	left_arm.add_child(_make_capsule_mesh(0.06, 0.28, Vector3(0, -0.39, 0), skin))
+	body_root.add_child(left_arm)
 
-	# Floating 3D GPS Arrow
+	right_arm = Node3D.new()
+	right_arm.position = Vector3(0.27, 1.35, 0)
+	right_sleeve_mesh = _make_capsule_mesh(0.072, 0.32, Vector3(0, -0.14, 0), current_shirt_color)
+	right_arm.add_child(right_sleeve_mesh)
+	right_arm.add_child(_make_capsule_mesh(0.06, 0.28, Vector3(0, -0.39, 0), skin))
+	body_root.add_child(right_arm)
+
+	left_leg = Node3D.new()
+	left_leg.position = Vector3(-0.115, 0.68, 0)
+	left_leg.add_child(_make_capsule_mesh(0.085, 0.58, Vector3(0, -0.28, 0), pants))
+	left_leg.add_child(_make_box_mesh(Vector3(0.15, 0.11, 0.24), Vector3(0, -0.62, -0.04), shoes))
+	body_root.add_child(left_leg)
+
+	right_leg = Node3D.new()
+	right_leg.position = Vector3(0.115, 0.68, 0)
+	right_leg.add_child(_make_capsule_mesh(0.085, 0.58, Vector3(0, -0.28, 0), pants))
+	right_leg.add_child(_make_box_mesh(Vector3(0.15, 0.11, 0.24), Vector3(0, -0.62, -0.04), shoes))
+	body_root.add_child(right_leg)
+
+	# Bright Cyan 3D GPS Arrow (visible in Day, Sunset & Night!)
 	gps_arrow = Node3D.new()
-	gps_arrow.position = Vector3(0, 2.55, 0)
+	gps_arrow.position = Vector3(0, 2.45, 0)
 	var arrow_mesh := MeshInstance3D.new()
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
-	cone.bottom_radius = 0.22
-	cone.height = 0.65
+	cone.bottom_radius = 0.20
+	cone.height = 0.60
 	arrow_mesh.mesh = cone
 	arrow_mesh.rotation_degrees.x = -90
-	var gmat := _make_mat(Color(1.0, 0.82, 0.10), 0.2)
+	var gmat := _make_mat(Color(0.10, 0.96, 0.85), 0.15)
 	gmat.emission_enabled = true
-	gmat.emission = Color(1.0, 0.78, 0.08)
+	gmat.emission = Color(0.10, 0.96, 0.85)
 	arrow_mesh.material_override = gmat
 	gps_arrow.add_child(arrow_mesh)
 	gps_arrow.visible = false
 	player.add_child(gps_arrow)
 
-	# Close Over-the-Shoulder Camera
 	camera_pivot = Node3D.new()
 	camera_pivot.position = Vector3(0, 1.48, 0)
 	player.add_child(camera_pivot)
@@ -804,8 +958,15 @@ func _build_player() -> void:
 	camera.position = Vector3(0.42, 0.32, 2.85)
 	camera.current = true
 	camera_pivot.add_child(camera)
-
 	add_child(player)
+
+
+func _apply_outfit_color(col: Color) -> void:
+	current_shirt_color = col
+	var mat := _make_mat(col, 0.72)
+	torso_mesh.material_override = mat
+	left_sleeve_mesh.material_override = mat
+	right_sleeve_mesh.material_override = mat
 
 
 func _build_job_markers() -> void:
@@ -817,9 +978,9 @@ func _build_job_markers() -> void:
 	job_beacon.mesh = cyl
 	var mat := StandardMaterial3D.new()
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(1.0, 0.85, 0.15, 0.42)
+	mat.albedo_color = Color(0.12, 0.95, 0.78, 0.42)
 	mat.emission_enabled = true
-	mat.emission = Color(1.0, 0.82, 0.12)
+	mat.emission = Color(0.10, 0.95, 0.78)
 	job_beacon.material_override = mat
 	job_beacon.visible = false
 	add_child(job_beacon)
@@ -835,7 +996,6 @@ func _start_or_cancel_job() -> void:
 		btn_job_label.text = "JOB"
 		_show_toast("Delivery cancelled.")
 		return
-
 	var spot: Dictionary = delivery_spots[randi() % delivery_spots.size()]
 	job_active = true
 	job_target_name = str(spot["name"])
@@ -853,6 +1013,267 @@ func _show_toast(msg: String) -> void:
 		toast_label.text = msg
 		toast_label.visible = true
 		toast_timer = 3.5
+
+
+# ==========================================
+# In-Game Phone UI (Partner, Store, Multiplayer)
+# ==========================================
+func _build_phone_ui() -> void:
+	phone_overlay = ColorRect.new()
+	phone_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	phone_overlay.color = Color(0.02, 0.04, 0.08, 0.80)
+	phone_overlay.visible = false
+	hud_root.add_child(phone_overlay)
+
+	var frame := Panel.new()
+	frame.anchor_left = 0.5
+	frame.anchor_right = 0.5
+	frame.anchor_top = 0.5
+	frame.anchor_bottom = 0.5
+	frame.offset_left = -330
+	frame.offset_right = 330
+	frame.offset_top = -245
+	frame.offset_bottom = 245
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.08, 0.10, 0.16, 1.0)
+	st.set_corner_radius_all(24)
+	st.border_width_left = 3
+	st.border_width_right = 3
+	st.border_width_top = 3
+	st.border_width_bottom = 3
+	st.border_color = Color(0.35, 0.72, 1.0, 0.75)
+	frame.add_theme_stylebox_override("panel", st)
+	phone_overlay.add_child(frame)
+
+	# Top Tabs + Close
+	var b_p := Button.new()
+	b_p.text = "PARTNER"
+	b_p.position = Vector2(18, 16)
+	b_p.size = Vector2(145, 44)
+	b_p.pressed.connect(func(): _switch_phone_tab(0))
+	frame.add_child(b_p)
+
+	var b_s := Button.new()
+	b_s.text = "STORE"
+	b_s.position = Vector2(173, 16)
+	b_s.size = Vector2(145, 44)
+	b_s.pressed.connect(func(): _switch_phone_tab(1))
+	frame.add_child(b_s)
+
+	var b_m := Button.new()
+	b_m.text = "MULTIPLAYER"
+	b_m.position = Vector2(328, 16)
+	b_m.size = Vector2(170, 44)
+	b_m.pressed.connect(func(): _switch_phone_tab(2))
+	frame.add_child(b_m)
+
+	var b_x := Button.new()
+	b_x.text = "CLOSE"
+	b_x.position = Vector2(548, 16)
+	b_x.size = Vector2(94, 44)
+	b_x.pressed.connect(func():
+		phone_open = false
+		phone_overlay.visible = false
+		_sfx_click()
+	)
+	frame.add_child(b_x)
+
+	# --- TAB 1: PARTNER CHAT & HAPPINESS ---
+	phone_tab_partner = Control.new()
+	phone_tab_partner.position = Vector2(20, 74)
+	phone_tab_partner.size = Vector2(620, 400)
+	frame.add_child(phone_tab_partner)
+
+	phone_happy_lbl = Label.new()
+	phone_happy_lbl.position = Vector2(0, 0)
+	phone_happy_lbl.text = "Partner Happiness: 55%"
+	phone_happy_lbl.add_theme_font_size_override("font_size", 20)
+	phone_happy_lbl.modulate = Color(1.0, 0.62, 0.80)
+	phone_tab_partner.add_child(phone_happy_lbl)
+
+	phone_happy_bar = ProgressBar.new()
+	phone_happy_bar.position = Vector2(0, 32)
+	phone_happy_bar.size = Vector2(620, 26)
+	phone_happy_bar.value = partner_happiness
+	phone_tab_partner.add_child(phone_happy_bar)
+
+	phone_chat_log = Label.new()
+	phone_chat_log.position = Vector2(0, 72)
+	phone_chat_log.size = Vector2(620, 175)
+	phone_chat_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	phone_chat_log.text = "Partner: Hey! Phone-e message korle ami reply debo!"
+	phone_tab_partner.add_child(phone_chat_log)
+
+	var r1 := Button.new()
+	r1.text = "Kemon acho?"
+	r1.position = Vector2(0, 260)
+	r1.size = Vector2(195, 48)
+	r1.pressed.connect(func(): _partner_chat("Kemon acho?", "Bhalo achi! Tomake miss korchilam! (+5% Happiness)", 5))
+	phone_tab_partner.add_child(r1)
+
+	var r2 := Button.new()
+	r2.text = "Cholo date-e jai!"
+	r2.position = Vector2(210, 260)
+	r2.size = Vector2(195, 48)
+	r2.pressed.connect(func(): _partner_chat("Cholo date-e jai!", "Darun idea! Darpan Jheel-e jabo amra! (+8% Happiness)", 8))
+	phone_tab_partner.add_child(r2)
+
+	var r3 := Button.new()
+	r3.text = "SEND GIFT (100 Coins)"
+	r3.position = Vector2(420, 260)
+	r3.size = Vector2(200, 48)
+	r3.pressed.connect(func():
+		if player_coins < 100:
+			_show_toast("Need 100 Coins! Do a Parcel Job!")
+			return
+		player_coins -= 100
+		_update_coin_labels()
+		_partner_chat("Sent a Surprise Gift!", "Aww thank you so much!! Khub bhalo laglo! (+20% Happiness)", 20)
+		_supabase_sync_coins()
+	)
+	phone_tab_partner.add_child(r3)
+
+	# --- TAB 2: IN-GAME STORE ---
+	phone_tab_store = Control.new()
+	phone_tab_store.position = Vector2(20, 74)
+	phone_tab_store.size = Vector2(620, 400)
+	phone_tab_store.visible = false
+	frame.add_child(phone_tab_store)
+
+	phone_store_bal_lbl = Label.new()
+	phone_store_bal_lbl.position = Vector2(0, 0)
+	phone_store_bal_lbl.add_theme_font_size_override("font_size", 20)
+	phone_store_bal_lbl.modulate = Color(1.0, 0.88, 0.25)
+	phone_store_bal_lbl.text = "Coins: 200  |  Special Coins: 0"
+	phone_tab_store.add_child(phone_store_bal_lbl)
+
+	var store_catalog := [
+		{"id": "outfit_red", "name": "Red Racing Jacket (150 Coins)", "price": 150, "type": "outfit", "col": Color(0.84, 0.16, 0.18)},
+		{"id": "outfit_gold", "name": "Festive Gold Kurta (300 Coins)", "price": 300, "type": "outfit", "col": Color(0.92, 0.72, 0.16)},
+		{"id": "outfit_black", "name": "Midnight Street Hoodie (250 Coins)", "price": 250, "type": "outfit", "col": Color(0.14, 0.14, 0.18)},
+		{"id": "paint_car_cyan", "name": "Neon Cyan Car Paint (200 Coins)", "price": 200, "type": "car_paint", "col": Color(0.08, 0.78, 0.88)},
+		{"id": "paint_bike_gold", "name": "Royal Gold Bike Paint (200 Coins)", "price": 200, "type": "bike_paint", "col": Color(0.96, 0.78, 0.12)}
+	]
+	for idx in range(store_catalog.size()):
+		var item: Dictionary = store_catalog[idx]
+		var btn := Button.new()
+		btn.text = str(item["name"])
+		btn.position = Vector2(0, 42 + idx * 62)
+		btn.size = Vector2(620, 52)
+		btn.pressed.connect(func(): _buy_or_equip_item(item))
+		phone_tab_store.add_child(btn)
+
+	# --- TAB 3: MULTIPLAYER (2-4 FRIENDS) ---
+	phone_tab_mp = Control.new()
+	phone_tab_mp.position = Vector2(20, 74)
+	phone_tab_mp.size = Vector2(620, 400)
+	phone_tab_mp.visible = false
+	frame.add_child(phone_tab_mp)
+
+	phone_mp_status_lbl = Label.new()
+	phone_mp_status_lbl.position = Vector2(0, 0)
+	phone_mp_status_lbl.size = Vector2(620, 56)
+	phone_mp_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	phone_mp_status_lbl.text = "2-4 Friends Multiplayer (Same Wi-Fi / Mobile Hotspot)"
+	phone_tab_mp.add_child(phone_mp_status_lbl)
+
+	var b_host := Button.new()
+	b_host.text = "HOST MATCH (CREATE ROOM)"
+	b_host.position = Vector2(0, 62)
+	b_host.size = Vector2(290, 48)
+	b_host.pressed.connect(_mp_host_match)
+	phone_tab_mp.add_child(b_host)
+
+	phone_mp_ip_input = LineEdit.new()
+	phone_mp_ip_input.placeholder_text = "Host IP (e.g. 192.168.1.5)"
+	phone_mp_ip_input.position = Vector2(305, 62)
+	phone_mp_ip_input.size = Vector2(195, 48)
+	phone_tab_mp.add_child(phone_mp_ip_input)
+
+	var b_join := Button.new()
+	b_join.text = "JOIN"
+	b_join.position = Vector2(510, 62)
+	b_join.size = Vector2(110, 48)
+	b_join.pressed.connect(_mp_join_match)
+	phone_tab_mp.add_child(b_join)
+
+	phone_mp_chat_log = Label.new()
+	phone_mp_chat_log.position = Vector2(0, 125)
+	phone_mp_chat_log.size = Vector2(620, 190)
+	phone_mp_chat_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	phone_mp_chat_log.text = "Group Chat: Connect with friends to chat live!"
+	phone_tab_mp.add_child(phone_mp_chat_log)
+
+	phone_mp_chat_input = LineEdit.new()
+	phone_mp_chat_input.placeholder_text = "Type group chat message..."
+	phone_mp_chat_input.position = Vector2(0, 330)
+	phone_mp_chat_input.size = Vector2(490, 46)
+	phone_tab_mp.add_child(phone_mp_chat_input)
+
+	var b_send := Button.new()
+	b_send.text = "SEND"
+	b_send.position = Vector2(502, 330)
+	b_send.size = Vector2(118, 46)
+	b_send.pressed.connect(func():
+		var m := phone_mp_chat_input.text.strip_edges()
+		if m.is_empty():
+			return
+		phone_mp_chat_input.text = ""
+		if mp_active:
+			_rpc_group_chat.rpc(player_username, m)
+		else:
+			_rpc_group_chat(player_username, m)
+	)
+	phone_tab_mp.add_child(b_send)
+
+
+func _switch_phone_tab(idx: int) -> void:
+	_sfx_click()
+	phone_tab_partner.visible = (idx == 0)
+	phone_tab_store.visible = (idx == 1)
+	phone_tab_mp.visible = (idx == 2)
+	_update_coin_labels()
+
+
+func _partner_chat(you_msg: String, reply: String, delta_happy: int) -> void:
+	_sfx_coin()
+	partner_happiness = clamp(partner_happiness + delta_happy, 0, 100)
+	phone_happy_bar.value = partner_happiness
+	phone_happy_lbl.text = "Partner Happiness: %d%%" % partner_happiness
+	phone_chat_log.text = "You: %s\nPartner: %s" % [you_msg, reply]
+
+
+func _buy_or_equip_item(item: Dictionary) -> void:
+	var id := str(item["id"])
+	if not owned_items.has(id):
+		var price := int(item["price"])
+		if player_coins < price:
+			_show_toast("Not enough Coins! Do Parcel Deliveries!")
+			return
+		player_coins -= price
+		owned_items.append(id)
+		_sfx_coin()
+		_supabase_sync_coins()
+	else:
+		_sfx_click()
+
+	var tp := str(item["type"])
+	if tp == "outfit":
+		_apply_outfit_color(item["col"])
+		_show_toast("Equipped " + str(item["name"]).split("(")[0] + "!")
+	elif tp == "car_paint" and vehicles.size() > 1 and vehicles[1]["glb"] != null:
+		_paint_glb_vehicle(vehicles[1]["glb"], item["col"])
+		_show_toast("Car Repainted!")
+	elif tp == "bike_paint" and vehicles.size() > 0 and vehicles[0]["glb"] != null:
+		_paint_glb_vehicle(vehicles[0]["glb"], item["col"])
+		_show_toast("Bike Repainted!")
+	_update_coin_labels()
+
+
+func _update_coin_labels() -> void:
+	coin_label.text = "Coins: %d | Special: %d" % [player_coins, special_coins]
+	if phone_store_bal_lbl:
+		phone_store_bal_lbl.text = "Coins: %d  |  Special Coins: %d" % [player_coins, special_coins]
 
 
 # ==========================================
@@ -880,11 +1301,11 @@ func _build_login_screen() -> void:
 	login_overlay.add_child(card)
 
 	var title := Label.new()
-	title.text = "STREET ZONE"
+	title.text = "STREET ZONE v0.6"
 	title.position = Vector2(0, 18)
 	title.size = Vector2(500, 42)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_font_size_override("font_size", 30)
 	card.add_child(title)
 
 	user_input = LineEdit.new()
@@ -944,7 +1365,7 @@ func _build_login_screen() -> void:
 
 
 # ==========================================
-# Mobile HUD + Free Fire Style HUD Editor
+# Mobile HUD & Custom HUD Editor
 # ==========================================
 func _make_hud_btn(key: String, text: String, sz: Vector2, bg_color: Color) -> Panel:
 	var panel := Panel.new()
@@ -1024,9 +1445,9 @@ func _build_mobile_hud() -> void:
 
 	coin_label = Label.new()
 	coin_label.position = Vector2(146, 38)
-	coin_label.add_theme_font_size_override("font_size", 22)
+	coin_label.add_theme_font_size_override("font_size", 21)
 	coin_label.modulate = Color(1.0, 0.88, 0.25)
-	coin_label.text = "Coins: 0"
+	coin_label.text = "Coins: 200 | Special: 0"
 	hud_root.add_child(coin_label)
 
 	toast_label = Label.new()
@@ -1042,7 +1463,6 @@ func _build_mobile_hud() -> void:
 	toast_label.visible = false
 	hud_root.add_child(toast_label)
 
-	# Mini-Map (Customizable)
 	minimap_panel = Panel.new()
 	minimap_panel.size = Vector2(138, 138)
 	minimap_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1076,7 +1496,6 @@ func _build_mobile_hud() -> void:
 	minimap_job_dot.visible = false
 	minimap_player_dot = _make_map_dot(Color(1.0, 1.0, 1.0), 9)
 
-	# Virtual Joystick (Customizable)
 	joy_bg = Panel.new()
 	joy_bg.size = Vector2(156, 156)
 	joy_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1102,7 +1521,6 @@ func _build_mobile_hud() -> void:
 	joy_knob.add_theme_stylebox_override("panel", k_style)
 	joy_bg.add_child(joy_knob)
 
-	# Customizable Action Buttons
 	btn_jump = _make_hud_btn("jump", "JUMP", Vector2(102, 102), Color(0.12, 0.14, 0.18, 0.70))
 	btn_run = _make_hud_btn("run", "RUN", Vector2(92, 78), Color(0.12, 0.14, 0.18, 0.70))
 	btn_crouch = _make_hud_btn("sit", "SIT", Vector2(92, 78), Color(0.12, 0.14, 0.18, 0.70))
@@ -1124,8 +1542,10 @@ func _build_mobile_hud() -> void:
 	btn_talk = _make_hud_btn("talk", "TALK", Vector2(142, 62), Color(0.85, 0.28, 0.52, 0.92))
 	btn_talk.visible = false
 
-	btn_job = _make_hud_btn("job", "JOB", Vector2(108, 56), Color(0.88, 0.58, 0.10, 0.90))
+	btn_job = _make_hud_btn("job", "JOB", Vector2(108, 52), Color(0.88, 0.58, 0.10, 0.90))
 	btn_job_label = btn_job.get_child(0) as Label
+
+	btn_phone = _make_hud_btn("phone", "PHONE", Vector2(112, 52), Color(0.16, 0.52, 0.88, 0.92))
 
 	# Cinematic Dialogue Overlay
 	cinema_top_bar = ColorRect.new()
@@ -1254,7 +1674,6 @@ func _build_mobile_hud() -> void:
 	he_vis_btn = _make_settings_row_btn(hud_editor_bar, "HIDE", Vector2(430, 48), Vector2(96, 50), Color(0.45, 0.28, 0.18))
 	he_reset_btn = _make_settings_row_btn(hud_editor_bar, "RESET", Vector2(536, 48), Vector2(98, 50), Color(0.65, 0.22, 0.22))
 	he_save_btn = _make_settings_row_btn(hud_editor_bar, "SAVE", Vector2(644, 48), Vector2(102, 50), Color(0.16, 0.62, 0.28))
-
 	hud_editor_bar.visible = false
 	hud_root.add_child(hud_editor_bar)
 
@@ -1272,14 +1691,14 @@ func _init_custom_hud_layout() -> void:
 		"horn": Vector2(vp.x - 252, vp.y - 208),
 		"drive": Vector2(vp.x - 192, vp.y - 318),
 		"talk": Vector2(vp.x - 178, vp.y - 318),
-		"job": Vector2(16, 80),
+		"job": Vector2(16, 76),
+		"phone": Vector2(134, 76),
 		"minimap": Vector2(vp.x - 154, 16)
 	}
 	for k in defaults:
 		if hud_custom_items.has(k):
 			hud_custom_items[k]["def_pos"] = defaults[k]
-			var p: Panel = hud_custom_items[k]["panel"]
-			p.position = defaults[k]
+			hud_custom_items[k]["panel"].position = defaults[k]
 
 	if FileAccess.file_exists(HUD_SAVE_PATH):
 		var f := FileAccess.open(HUD_SAVE_PATH, FileAccess.READ)
@@ -1302,17 +1721,14 @@ func _apply_hud_item_visual(key: String) -> void:
 		return
 	var item: Dictionary = hud_custom_items[key]
 	var p: Panel = item["panel"]
-	var sc: float = item["scale"]
-	var al: float = item["alpha"]
-	var hid: bool = item["hidden"]
-	p.scale = Vector2(sc, sc)
+	p.scale = Vector2(item["scale"], item["scale"])
 	if hud_edit_mode:
-		p.modulate.a = 0.25 if hid else al
+		p.modulate.a = 0.25 if item["hidden"] else item["alpha"]
 		p.visible = true
 	else:
-		p.modulate.a = al
-		if key in ["joy", "minimap", "job"]:
-			p.visible = not hid
+		p.modulate.a = item["alpha"]
+		if key in ["joy", "minimap", "job", "phone"]:
+			p.visible = not item["hidden"]
 
 
 func _enter_hud_editor() -> void:
@@ -1346,12 +1762,7 @@ func _exit_hud_editor(save_changes: bool) -> void:
 		if st:
 			st.border_color = Color(1, 1, 1, 0.45)
 		_apply_hud_item_visual(k)
-	for b in foot_btns_group:
-		b.visible = not is_driving
-	for b in drive_btns_group:
-		b.visible = is_driving
-	btn_drive.visible = false
-	btn_talk.visible = false
+	_set_gameplay_hud_visible(true)
 
 
 func _refresh_hud_editor_header() -> void:
@@ -1362,8 +1773,7 @@ func _refresh_hud_editor_header() -> void:
 			st.border_color = Color(1.0, 0.90, 0.10, 1.0) if k == selected_hud_key else Color(1, 1, 1, 0.45)
 	if hud_custom_items.has(selected_hud_key):
 		var item: Dictionary = hud_custom_items[selected_hud_key]
-		var pct := int(item["alpha"] * 100.0)
-		he_title_lbl.text = "EDITING: %s | Size: %.2fx | Opacity: %d%%" % [selected_hud_key.to_upper(), item["scale"], pct]
+		he_title_lbl.text = "EDITING: %s | Size: %.2fx | Opacity: %d%%" % [selected_hud_key.to_upper(), item["scale"], int(item["alpha"] * 100.0)]
 		_set_btn_text(he_vis_btn, "SHOW" if item["hidden"] else "HIDE")
 
 
@@ -1429,7 +1839,7 @@ func _set_gameplay_hud_visible(vis: bool) -> void:
 	btn_settings.visible = vis
 	hud_label.visible = vis
 	coin_label.visible = vis
-	for k in ["joy", "minimap", "job"]:
+	for k in ["joy", "minimap", "job", "phone"]:
 		hud_custom_items[k]["panel"].visible = vis and not hud_custom_items[k]["hidden"]
 	for k in ["jump", "run", "sit", "lie"]:
 		hud_custom_items[k]["panel"].visible = vis and not is_driving and not hud_custom_items[k]["hidden"]
@@ -1515,10 +1925,10 @@ func _hit_btn(panel: Panel, pos: Vector2) -> bool:
 
 
 # ==========================================
-# Input Handling (HUD Editor + Multi-Touch)
+# Input Handling
 # ==========================================
 func _input(event: InputEvent) -> void:
-	if not is_logged_in:
+	if not is_logged_in or phone_open:
 		return
 	var vp_w := get_viewport().get_visible_rect().size.x
 
@@ -1622,6 +2032,14 @@ func _input(event: InputEvent) -> void:
 				joy_touch_id = -1
 				_sfx_click()
 				return
+			if _hit_btn(btn_phone, event.position):
+				phone_open = true
+				phone_overlay.visible = true
+				joy_vector = Vector2.ZERO
+				joy_touch_id = -1
+				_update_coin_labels()
+				_sfx_click()
+				return
 			if _hit_btn(btn_job, event.position):
 				_start_or_cancel_job()
 				return
@@ -1688,8 +2106,7 @@ func _input(event: InputEvent) -> void:
 
 	elif event is InputEventScreenDrag:
 		if hud_edit_mode and event.index == hud_drag_touch_id and hud_custom_items.has(selected_hud_key):
-			var p: Panel = hud_custom_items[selected_hud_key]["panel"]
-			p.position = event.position + hud_drag_offset
+			hud_custom_items[selected_hud_key]["panel"].position = event.position + hud_drag_offset
 			return
 		if in_dialogue or settings_open:
 			return
@@ -1710,7 +2127,7 @@ func _update_joystick(touch_pos: Vector2) -> void:
 
 
 # ==========================================
-# Physics & Game Loop
+# Physics, Multiplayer Sync & Game Loop
 # ==========================================
 func _physics_process(delta: float) -> void:
 	if not player or not is_logged_in:
@@ -1720,6 +2137,21 @@ func _physics_process(delta: float) -> void:
 		toast_timer -= delta
 		if toast_timer <= 0.0:
 			toast_label.visible = false
+
+	# Smoothly interpolate remote multiplayer friends
+	for sid in remote_players:
+		var rp: Dictionary = remote_players[sid]
+		var rnode: Node3D = rp["root"]
+		if is_instance_valid(rnode):
+			rnode.position = rnode.position.lerp(rp["target_pos"], 12.0 * delta)
+			rnode.rotation.y = lerp_angle(rnode.rotation.y, rp["target_yaw"], 12.0 * delta)
+
+	# Broadcast our position if in Multiplayer
+	if mp_active:
+		mp_sync_timer += delta
+		if mp_sync_timer >= 0.06:
+			mp_sync_timer = 0.0
+			_rpc_sync_player.rpc(player.global_position, char_facing_yaw, player_username, current_shirt_color)
 
 	if in_dialogue:
 		if int(dialogue_char_count) < dialogue_full_text.length():
@@ -1736,7 +2168,7 @@ func _physics_process(delta: float) -> void:
 		camera.look_at(mid, Vector3.UP)
 		return
 
-	if settings_open or hud_edit_mode:
+	if settings_open or hud_edit_mode or phone_open:
 		return
 
 	var input_dir := joy_vector
@@ -1748,14 +2180,12 @@ func _physics_process(delta: float) -> void:
 	else:
 		_process_on_foot(delta, input_dir)
 
-	# Parcel Delivery Check + 3D GPS Arrow
 	if job_active:
 		gps_arrow.look_at(Vector3(job_target_pos.x, gps_arrow.global_position.y, job_target_pos.z), Vector3.UP)
 		minimap_job_dot.position = _world_to_minimap(job_target_pos)
 		if player.global_position.distance_to(job_target_pos) < 4.5:
 			player_coins += 150
-			deliveries_done += 1
-			coin_label.text = "Coins: " + str(player_coins)
+			_update_coin_labels()
 			_sfx_coin()
 			_show_toast("Delivered to " + job_target_name + "! +150 Coins!")
 			job_active = false
@@ -1805,7 +2235,7 @@ func _physics_process(delta: float) -> void:
 	minimap_partner_dot.position = _world_to_minimap(partner_node.global_position)
 
 	var mode_txt := "DRIVE" if is_driving else ("PRONE" if stance == Stance.PRONE else ("SIT" if stance == Stance.CROUCH else ("RUN" if is_sprinting else "WALK")))
-	hud_label.text = "%s | %s | X:%d Z:%d" % [player_username, mode_txt, int(player.position.x), int(player.position.z)]
+	hud_label.text = "%s | %s | MP:%s" % [player_username, mode_txt, "ON" if mp_active else "OFF"]
 
 
 func _process_on_foot(delta: float, input_dir: Vector2) -> void:
@@ -1904,59 +2334,68 @@ func _process_driving(delta: float, input_dir: Vector2) -> void:
 	player.global_position = v_node.global_position + (v_node.global_transform.basis * seat)
 	char_facing_yaw = v_node.rotation.y
 	char_rig.rotation.y = char_facing_yaw
-	if use_glb_character:
-		body_root.rotation = Vector3.ZERO
-		body_root.position = Vector3.ZERO
-		_play_glb_anim("idle")
-	else:
-		body_root.rotation = Vector3.ZERO
-		body_root.position = Vector3(0, -0.15, 0)
-		left_leg.rotation.x = deg_to_rad(-65)
-		right_leg.rotation.x = deg_to_rad(-65)
-		left_arm.rotation.x = deg_to_rad(-45)
-		right_arm.rotation.x = deg_to_rad(-45)
+	body_root.rotation = Vector3.ZERO
+	body_root.position = Vector3(0, -0.15, 0)
+	left_leg.rotation.x = deg_to_rad(-65)
+	right_leg.rotation.x = deg_to_rad(-65)
+	left_arm.rotation.x = deg_to_rad(-45)
+	right_arm.rotation.x = deg_to_rad(-45)
 
 
 func _animate_character(delta: float, moving: bool) -> void:
 	char_rig.rotation.y = char_facing_yaw
 
-	if use_glb_character:
-		if stance == Stance.PRONE:
-			body_root.rotation.x = lerp(body_root.rotation.x, deg_to_rad(-85), 10.0 * delta)
-			body_root.position.y = lerp(body_root.position.y, 0.22, 10.0 * delta)
-			_play_glb_anim("walk" if moving else "idle")
-		elif stance == Stance.CROUCH:
-			body_root.rotation.x = lerp(body_root.rotation.x, deg_to_rad(-16), 10.0 * delta)
-			body_root.position.y = lerp(body_root.position.y, -0.32, 10.0 * delta)
-			_play_glb_anim("walk" if moving else "idle")
-		else:
-			body_root.rotation.x = lerp(body_root.rotation.x, 0.0, 10.0 * delta)
-			body_root.position.y = lerp(body_root.position.y, 0.0, 10.0 * delta)
-			if not player.is_on_floor():
-				_play_glb_anim("jump")
-			elif moving:
-				_play_glb_anim("sprint" if is_sprinting else "walk")
-			else:
-				_play_glb_anim("idle")
-		return
-
 	if stance == Stance.PRONE:
 		body_root.rotation.x = lerp(body_root.rotation.x, deg_to_rad(-86), 10.0 * delta)
 		body_root.position.y = lerp(body_root.position.y, 0.18, 10.0 * delta)
+		if moving:
+			anim_time += delta * 6.5
+			left_arm.rotation.x = deg_to_rad(155) + sin(anim_time) * 0.35
+			right_arm.rotation.x = deg_to_rad(155) - sin(anim_time) * 0.35
+			left_leg.rotation.x = sin(anim_time) * 0.18
+			right_leg.rotation.x = -sin(anim_time) * 0.18
+		else:
+			left_arm.rotation.x = lerp(left_arm.rotation.x, deg_to_rad(150), 8.0 * delta)
+			right_arm.rotation.x = lerp(right_arm.rotation.x, deg_to_rad(150), 8.0 * delta)
+			left_leg.rotation.x = lerp(left_leg.rotation.x, 0.0, 8.0 * delta)
+			right_leg.rotation.x = lerp(right_leg.rotation.x, 0.0, 8.0 * delta)
 		return
+
 	if stance == Stance.CROUCH:
 		body_root.rotation.x = lerp(body_root.rotation.x, deg_to_rad(-18), 10.0 * delta)
 		body_root.position.y = lerp(body_root.position.y, -0.35, 10.0 * delta)
+		if moving:
+			anim_time += delta * 7.5
+			left_leg.rotation.x = deg_to_rad(-35) + sin(anim_time) * 0.45
+			right_leg.rotation.x = deg_to_rad(-35) - sin(anim_time) * 0.45
+			left_arm.rotation.x = -sin(anim_time) * 0.35
+			right_arm.rotation.x = sin(anim_time) * 0.35
+		else:
+			left_leg.rotation.x = lerp(left_leg.rotation.x, deg_to_rad(-42), 10.0 * delta)
+			right_leg.rotation.x = lerp(right_leg.rotation.x, deg_to_rad(-42), 10.0 * delta)
+			left_arm.rotation.x = lerp(left_arm.rotation.x, deg_to_rad(-15), 10.0 * delta)
+			right_arm.rotation.x = lerp(right_arm.rotation.x, deg_to_rad(-15), 10.0 * delta)
 		return
+
 	body_root.position.y = lerp(body_root.position.y, 0.0, 12.0 * delta)
-	body_root.rotation.x = lerp(body_root.rotation.x, 0.0, 10.0 * delta)
-	if moving:
-		anim_time += delta * (13.0 if is_sprinting else 8.5)
-		left_leg.rotation.x = sin(anim_time) * 0.65
-		right_leg.rotation.x = -sin(anim_time) * 0.65
-		left_arm.rotation.x = -sin(anim_time) * 0.55
-		right_arm.rotation.x = sin(anim_time) * 0.55
+	if not player.is_on_floor():
+		body_root.rotation.x = lerp(body_root.rotation.x, deg_to_rad(-10), 10.0 * delta)
+		left_arm.rotation.x = lerp(left_arm.rotation.x, deg_to_rad(-110), 10.0 * delta)
+		right_arm.rotation.x = lerp(right_arm.rotation.x, deg_to_rad(-110), 10.0 * delta)
+		left_leg.rotation.x = lerp(left_leg.rotation.x, deg_to_rad(-30), 10.0 * delta)
+		right_leg.rotation.x = lerp(right_leg.rotation.x, deg_to_rad(25), 10.0 * delta)
+	elif moving:
+		var freq := 13.5 if is_sprinting else 8.5
+		var amp := 0.85 if is_sprinting else 0.50
+		var lean := deg_to_rad(-12) if is_sprinting else deg_to_rad(-4)
+		anim_time += delta * freq
+		body_root.rotation.x = lerp(body_root.rotation.x, lean, 10.0 * delta)
+		left_leg.rotation.x = sin(anim_time) * amp
+		right_leg.rotation.x = -sin(anim_time) * amp
+		left_arm.rotation.x = -sin(anim_time) * amp * 0.85
+		right_arm.rotation.x = sin(anim_time) * amp * 0.85
 	else:
+		body_root.rotation.x = lerp(body_root.rotation.x, 0.0, 10.0 * delta)
 		left_leg.rotation.x = lerp(left_leg.rotation.x, 0.0, 10.0 * delta)
 		right_leg.rotation.x = lerp(right_leg.rotation.x, 0.0, 10.0 * delta)
 		left_arm.rotation.x = lerp(left_arm.rotation.x, 0.0, 10.0 * delta)
