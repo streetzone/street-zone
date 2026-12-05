@@ -16,14 +16,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fetch Free CC0 3D Models (KenneyNL)
+      - name: Fetch Free CC0 3D Vehicle Models & Textures (KenneyNL)
         run: |
-          mkdir -p assets/models
-          git clone --depth 1 https://github.com/KenneyNL/Starter-Kit-3D-Platformer.git /tmp/k_plat || true
-          if [ -f /tmp/k_plat/models/character.glb ]; then
-            cp /tmp/k_plat/models/character.glb assets/models/character.glb
-          fi
+          mkdir -p assets/models/Textures
           git clone --depth 1 https://github.com/KenneyNL/Starter-Kit-Racing.git /tmp/k_race || true
+          find /tmp/k_race -type f -iname "*.png" -exec cp {} assets/models/Textures/ \; || true
           CAR_GLB=$(find /tmp/k_race -type f \( -iname "*truck*.glb" -o -iname "*car*.glb" -o -iname "*sedan*.glb" -o -iname "*vehicle*.glb" \) | grep -vi "moto\|bike" | head -n 1)
           BIKE_GLB=$(find /tmp/k_race -type f \( -iname "*moto*.glb" -o -iname "*bike*.glb" \) | head -n 1)
           if [ -n "$CAR_GLB" ]; then cp "$CAR_GLB" assets/models/car.glb; fi
