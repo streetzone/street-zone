@@ -1,0 +1,242 @@
+extends Node3D
+
+# Street Zone Phase 6 Module: Living City NPCs, Road Traffic & Police Wanted System
+
+signal wanted_changed(level: int)
+signal police_arrested(fine: int)
+signal city_alert(msg: String)
+
+var player_ref: CharacterBody3D
+var npcs: Array[Dictionary] = []
+var police_officers: Array[Dictionary] = []
+var traffic_cars: Array[Dictionary] = []
+
+var wanted_level := 0
+var wanted_decay_timer := 0.0
+var bump_cooldown := 0.0
+var anim_clock := 0.0
+
+
+func setup(p_player: CharacterBody3D) -> void:
+	player_ref = p_player
+	_spawn_city_npcs()
+	_spawn_police()
+	_spawn_traffic()
+
+
+func _make_mat(col: Color, rough: float = 0.8) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = rough
+	return m
+
+
+func _make_cap(r: float, h: float, pos: Vector3, col: Color) -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var c := CapsuleMesh.new()
+	c.radius = r
+	c.height = h
+	m.mesh = c
+	m.position = pos
+	m.material_override = _make_mat(col)
+	return m
+
+
+func _build_npc_body(shirt_col: Color, pants_col: Color, role_title: String, is_police: bool = false) -> Dictionary:
+	var root := Node3D.new()
+	root.add_child(_make_cap(0.19, 0.58, Vector3(0, 1.08, 0), shirt_col))
+	root.add_child(_make_cap(0.18, 0.28, Vector3(0, 0.74, 0), pants_col))
+
+	var head := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.175
+	sph.height = 0.35
+	head.mesh = sph
+	head.position = Vector3(0, 1.54, 0)
+	head.material_override = _make_mat(Color(0.82, 0.62, 0.46))
+	root.add_child(head)
+
+	if is_police:
+		var cap := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.36, 0.12, 0.40)
+		cap.mesh = bm
+		cap.position = Vector3(0, 1.72, -0.02)
+		cap.material_override = _make_mat(Color(0.35, 0.28, 0.14))
+		root.add_child(cap)
+
+	var l_leg := Node3D.new()
+	l_leg.position = Vector3(-0.10, 0.66, 0)
+	l_leg.add_child(_make_cap(0.075, 0.56, Vector3(0, -0.28, 0), pants_col))
+	root.add_child(l_leg)
+
+	var r_leg := Node3D.new()
+	r_leg.position = Vector3(0.10, 0.66, 0)
+	r_leg.add_child(_make_cap(0.075, 0.56, Vector3(0, -0.28, 0), pants_col))
+	root.add_child(r_leg)
+
+	var tag := Label3D.new()
+	tag.text = role_title
+	tag.position = Vector3(0, 2.05, 0)
+	tag.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	tag.font_size = 30
+	tag.modulate = Color(1.0, 0.85, 0.35) if is_police else Color(0.92, 0.96, 1.0)
+	tag.outline_size = 6
+	root.add_child(tag)
+
+	add_child(root)
+	return {"node": root, "l_leg": l_leg, "r_leg": r_leg}
+
+
+func _spawn_city_npcs() -> void:
+	var roles := [
+		{"role": "Market Vendor", "col": Color(0.82, 0.48, 0.16), "p": Color(0.25, 0.22, 0.18), "a": Vector3(-8, 0, -24), "b": Vector3(-8, 0, 24)},
+		{"role": "Student", "col": Color(0.92, 0.94, 0.98), "p": Color(0.12, 0.22, 0.46), "a": Vector3(8, 0, 18), "b": Vector3(30, 0, 18)},
+		{"role": "Homemaker", "col": Color(0.78, 0.22, 0.56), "p": Color(0.68, 0.16, 0.46), "a": Vector3(-28, 0, -8), "b": Vector3(22, 0, -8)},
+		{"role": "Elder", "col": Color(0.88, 0.84, 0.72), "p": Color(0.85, 0.82, 0.76), "a": Vector3(-32, 0, 26), "b": Vector3(-18, 0, 38)},
+		{"role": "Shopkeeper", "col": Color(0.24, 0.60, 0.34), "p": Color(0.18, 0.20, 0.24), "a": Vector3(-26, 0, -10), "b": Vector3(-10, 0, -10)},
+		{"role": "Passer-by", "col": Color(0.32, 0.56, 0.78), "p": Color(0.20, 0.22, 0.28), "a": Vector3(8, 0, -34), "b": Vector3(8, 0, 34)},
+		{"role": "Driver", "col": Color(0.66, 0.36, 0.22), "p": Color(0.22, 0.22, 0.26), "a": Vector3(-12, 0, 8), "b": Vector3(26, 0, 8)},
+		{"role": "Student", "col": Color(0.92, 0.94, 0.98), "p": Color(0.12, 0.22, 0.46), "a": Vector3(26, 0, 8), "b": Vector3(26, 0, -24)}
+	]
+	for idx in range(roles.size()):
+		var r: Dictionary = roles[idx]
+		var rig := _build_npc_body(r["col"], r["p"], r["role"], false)
+		rig["node"].position = r["a"]
+		npcs.append({
+			"node": rig["node"], "l_leg": rig["l_leg"], "r_leg": rig["r_leg"],
+			"role": r["role"], "a": r["a"], "b": r["b"], "going_to_b": true,
+			"speed": randf_range(1.6, 2.5), "phase": float(idx) * 1.1
+		})
+
+
+func _spawn_police() -> void:
+	var khaki := Color(0.64, 0.54, 0.32)
+	var patrol_routes := [
+		{"a": Vector3(-7.5, 0, -30), "b": Vector3(-7.5, 0, 30)},
+		{"a": Vector3(-30, 0, 7.5), "b": Vector3(30, 0, 7.5)}
+	]
+	for idx in range(patrol_routes.size()):
+		var r: Dictionary = patrol_routes[idx]
+		var rig := _build_npc_body(khaki, khaki.darkened(0.15), "Police", true)
+		rig["node"].position = r["a"]
+		police_officers.append({
+			"node": rig["node"], "l_leg": rig["l_leg"], "r_leg": rig["r_leg"],
+			"a": r["a"], "b": r["b"], "going_to_b": true, "phase": float(idx) * 2.0
+		})
+
+
+func _spawn_traffic() -> void:
+	var lanes := [
+		{"pos": Vector3(2.8, 0.05, -52), "dir": Vector3(0, 0, 1), "col": Color(0.18, 0.48, 0.85), "speed": 7.5},
+		{"pos": Vector3(-56, 0.05, -2.8), "dir": Vector3(1, 0, 0), "col": Color(0.84, 0.24, 0.24), "speed": 8.0}
+	]
+	for ln in lanes:
+		var car := Node3D.new()
+		car.position = ln["pos"]
+		var body := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.8, 0.62, 3.6)
+		body.mesh = bm
+		body.position = Vector3(0, 0.6, 0)
+		body.material_override = _make_mat(ln["col"], 0.3)
+		car.add_child(body)
+
+		var cab := MeshInstance3D.new()
+		var cm := BoxMesh.new()
+		cm.size = Vector3(1.55, 0.55, 1.8)
+		cab.mesh = cm
+		cab.position = Vector3(0, 1.15, 0.1)
+		cab.material_override = _make_mat(Color(0.14, 0.18, 0.24), 0.15)
+		car.add_child(cab)
+
+		add_child(car)
+		traffic_cars.append({"node": car, "dir": ln["dir"], "speed": ln["speed"]})
+
+
+func add_wanted(amount: int, reason: String) -> void:
+	wanted_level = clamp(wanted_level + amount, 0, 3)
+	wanted_decay_timer = 22.0
+	emit_signal("wanted_changed", wanted_level)
+	emit_signal("city_alert", "WANTED %d STAR! (%s)" % [wanted_level, reason])
+
+
+func _physics_process(delta: float) -> void:
+	if player_ref == null:
+		return
+	anim_clock += delta
+	bump_cooldown = max(bump_cooldown - delta, 0.0)
+
+	# Decay wanted level slowly if player escapes police
+	if wanted_level > 0:
+		wanted_decay_timer -= delta
+		if wanted_decay_timer <= 0.0:
+			wanted_level = max(wanted_level - 1, 0)
+			wanted_decay_timer = 18.0
+			emit_signal("wanted_changed", wanted_level)
+			if wanted_level == 0:
+				emit_signal("city_alert", "Police stopped chasing you.")
+
+	# 1. Update City NPCs
+	for n in npcs:
+		var node: Node3D = n["node"]
+		var target: Vector3 = n["b"] if n["going_to_b"] else n["a"]
+		var to_t: Vector3 = target - node.position
+		to_t.y = 0
+		if to_t.length() < 1.2:
+			n["going_to_b"] = not n["going_to_b"]
+		else:
+			var step_dir := to_t.normalized()
+			node.position += step_dir * float(n["speed"]) * delta
+			node.rotation.y = lerp_angle(node.rotation.y, atan2(-step_dir.x, -step_dir.z), 8.0 * delta)
+			var swing: float = sin(anim_clock * 6.5 + float(n["phase"])) * 0.45
+			n["l_leg"].rotation.x = swing
+			n["r_leg"].rotation.x = -swing
+
+		# Check if player bumps NPC at high speed
+		if bump_cooldown <= 0.0 and player_ref.global_position.distance_to(node.global_position) < 1.25:
+			if player_ref.velocity.length() > 7.5:
+				bump_cooldown = 4.0
+				add_wanted(1, "Bumped " + str(n["role"]))
+
+	# 2. Update Police Officers
+	for p in police_officers:
+		var node: Node3D = p["node"]
+		var target: Vector3 = player_ref.global_position if wanted_level > 0 else (p["b"] if p["going_to_b"] else p["a"])
+		var spd: float = 5.4 if wanted_level > 0 else 2.2
+		var to_t: Vector3 = target - node.position
+		to_t.y = 0
+
+		if wanted_level > 0 and to_t.length() < 1.6:
+			var fine := wanted_level * 50
+			wanted_level = 0
+			emit_signal("wanted_changed", 0)
+			emit_signal("police_arrested", fine)
+			node.position = p["a"]
+			continue
+
+		if wanted_level == 0 and to_t.length() < 1.2:
+			p["going_to_b"] = not p["going_to_b"]
+		elif to_t.length() > 0.2:
+			var step_dir := to_t.normalized()
+			node.position += step_dir * spd * delta
+			node.rotation.y = lerp_angle(node.rotation.y, atan2(-step_dir.x, -step_dir.z), 10.0 * delta)
+			var freq := 11.0 if wanted_level > 0 else 6.0
+			var swing: float = sin(anim_clock * freq + float(p["phase"])) * 0.55
+			p["l_leg"].rotation.x = swing
+			p["r_leg"].rotation.x = -swing
+
+	# 3. Update Moving Road Traffic
+	for tc in traffic_cars:
+		var cnode: Node3D = tc["node"]
+		var dir: Vector3 = tc["dir"]
+		# Brake politely if player is directly ahead
+		var to_p: Vector3 = player_ref.global_position - cnode.global_position
+		if to_p.length() < 5.5 and to_p.normalized().dot(dir) > 0.5:
+			continue
+		cnode.position += dir * float(tc["speed"]) * delta
+		cnode.rotation.y = atan2(-dir.x, -dir.z)
+		if cnode.position.z > 55.0:
+			cnode.position.z = -55.0
+		if cnode.position.x > 65.0:
+			cnode.position.x = -65.0
